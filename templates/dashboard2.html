@@ -69,7 +69,7 @@
         {% else %}
         {% set vals = row.series_month if is_month else row.series_ytd %}
         {% set dvals = row.delta_month if is_month else row.delta_ytd %}
-        <tr class="{% if row.kind == 'subtotal' %}row-bold{% endif %}">
+        <tr class="{% if row.kind in ('subtotal', 'total') %}row-bold{% endif %}">
             <td class="label-col">{{ row.label }}</td>
             {% for v in vals %}
             {% if row.lines and v %}

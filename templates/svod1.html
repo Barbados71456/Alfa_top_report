@@ -39,11 +39,13 @@
                 <tr class="{% if row.kind in ('subtotal','total') %}row-bold{% endif %}">
                     <td class="label-col">{{ row.label }}</td>
                     {% for v in row.vals %}
-                    {% if row.kind == 'line' and v and row.detail is defined and not loop.last %}
-                    <td class="amount-cell {% if v > 0 %}val-pos{% elif v < 0 %}val-neg{% endif %}"
-                        data-lines='{{ [row.label] | tojson }}' data-year="{{ year }}" data-month="{{ loop.index }}" data-pf="{{ pf }}"
-                        data-label="{{ row.label }}" data-focus="{{ row.focus }}"
-                        data-detail='{{ row.detail[loop.index0] | tojson }}'>{{ '%.1f'|format(v) }}</td>
+                    {% if row.lines %}
+                    <td class="amount-cell {% if loop.last %}fw-bold{% endif %} {% if v > 0 %}val-pos{% elif v < 0 %}val-neg{% endif %}"
+                        {% if row.detail_group %}data-line-group="{{ row.detail_group }}"{% else %}data-lines='{{ row.lines | tojson }}'{% endif %}
+                        data-year="{{ year }}" data-month="{{ 12 if loop.last else loop.index }}" data-pf="{{ pf }}"
+                        data-mode="{{ 'ytd' if loop.last else 'month' }}" data-allocation="{{ allocation }}"
+                        data-label="{{ row.label }}" data-focus="{{ row.focus | default('statya') }}"
+                        {% if row.detail is defined and not loop.last %}data-detail='{{ row.detail[loop.index0] | tojson }}'{% endif %}>{{ '%.1f'|format(v) if v else '—' }}</td>
                     {% else %}
                     <td class="{% if loop.last %}fw-bold{% endif %} {% if v > 0 %}val-pos{% elif v < 0 %}val-neg{% endif %}">{{ '%.1f'|format(v) if v else '—' }}</td>
                     {% endif %}

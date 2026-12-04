@@ -49,10 +49,16 @@
             {% endfor %}
         </tr>
         {% else %}
-        <tr class="row-bold">
+        <tr class="{% if row.kind in ('subtotal', 'total') %}row-bold{% endif %}">
             <td class="label-col">{{ row.label }}</td>
             {% for v in row.vals %}
-            <td class="{% if v > 0 %}val-pos{% elif v < 0 %}val-neg{% endif %}">{{ '%.1f'|format(v) if v else '—' }}</td>
+            <td class="{% if row.lines %}amount-cell{% endif %} {% if v > 0 %}val-pos{% elif v < 0 %}val-neg{% endif %}"
+                {% if row.lines %}
+                {% if row.detail_group %}data-line-group="{{ row.detail_group }}"{% else %}data-lines='{{ row.lines | tojson }}'{% endif %}
+                data-year="{{ year }}" data-month="{{ 12 if loop.last else loop.index }}" data-pf="{{ pf }}"
+                data-mode="{{ 'ytd' if loop.last else 'month' }}" data-allocation="{{ allocation }}"
+                data-label="{{ row.label }}" data-focus="statya"
+                {% endif %}>{{ '%.1f'|format(v) if v else '—' }}</td>
             {% endfor %}
         </tr>
         {% endif %}

@@ -8,7 +8,7 @@
 {% macro amount_button(value, row, period, period_key, extra_class='') -%}
 <button type="button"
         class="number-button period-amount-cell {{ extra_class }} {% if value > 0 %}val-pos{% elif value < 0 %}val-neg{% endif %}"
-        data-lines='{{ row.lines | tojson }}'
+        {% if row.detail_group %}data-line-group="{{ row.detail_group }}"{% else %}data-lines='{{ row.lines | tojson }}'{% endif %}
         data-start="{{ period.start.strftime('%Y-%m') }}"
         data-end="{{ period.end.strftime('%Y-%m') }}"
         data-label="{{ row.label }}"
@@ -21,7 +21,7 @@
 {% macro delta_button(value, row, percent=false, extra_class='') -%}
 <button type="button"
         class="number-button period-delta-cell {{ extra_class }} {% if value > 0 %}val-pos{% elif value < 0 %}val-neg{% endif %}"
-        data-lines='{{ row.lines | tojson }}'
+        {% if row.detail_group %}data-line-group="{{ row.detail_group }}"{% else %}data-lines='{{ row.lines | tojson }}'{% endif %}
         data-a-start="{{ data.period_a.start.strftime('%Y-%m') }}"
         data-a-end="{{ data.period_a.end.strftime('%Y-%m') }}"
         data-b-start="{{ data.period_b.start.strftime('%Y-%m') }}"
@@ -130,7 +130,7 @@
 </div>
 {% endif %}
 <div class="alert alert-light border py-2 small mb-3 d-flex justify-content-between gap-3 flex-wrap">
-    <span><i class="bi bi-info-circle me-1"></i>«Остатки на начало» исключены: это баланс, а не движение или расход периода.</span>
+    <span><i class="bi bi-info-circle me-1"></i>Операционная прибыль — без остатков на начало. В итог кэш-флоу остатки включены отдельной строкой, как в «Свод1». Начисления, оплаты и сторно бонусов учитываются со знаками источника.</span>
     <a class="text-nowrap" href="{{ url_for('export_report', kind='period_comparison') }}?{{ request.query_string.decode() }}"><i class="bi bi-download"></i> Скачать Excel</a>
 </div>
 
@@ -182,7 +182,7 @@
             {% if row.kind == 'header' %}
             <tr><td class="label-col fw-bold" colspan="5">{{ row.label }}</td></tr>
             {% else %}
-            <tr class="{% if row.kind == 'subtotal' %}row-bold{% endif %}">
+            <tr class="{% if row.kind in ('subtotal', 'total') %}row-bold{% endif %}">
                 <td class="label-col">{{ row.label }}</td>
                 <td>
                     {{ amount_button(row.value_a, row, data.period_a, 'a') }}

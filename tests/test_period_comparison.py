@@ -22,13 +22,15 @@ def test_period_comparison_is_fact_only_and_calculates_dashboard_rows(monkeypatc
     )
 
     assert captured['params'][4] == 'факт'
-    assert pl_report.OPENING_BALANCE_LINE not in captured['params'][5]
+    assert pl_report.OPENING_BALANCE_LINE in captured['params'][5]
     assert data['fact_only'] is True
     assert data['opening_balance_excluded'] is True
     assert data['period_a']['months_count'] == 2
     assert data['period_b']['months_count'] == 3
 
-    revenue, gross_margin, operating_profit, fixed_costs = data['kpis']
+    revenue, gross_margin, operating_profit, fixed_costs, cash_flow = data['kpis']
+    assert pl_report.OPENING_BALANCE_LINE not in operating_profit['lines']
+    assert pl_report.OPENING_BALANCE_LINE in cash_flow['lines']
     assert (revenue['value_a'], revenue['value_b'], revenue['delta']) == (100.0, 150.0, 50.0)
     assert revenue['delta_percent'] == 50.0
     assert (gross_margin['value_a'], gross_margin['value_b']) == (60.0, 100.0)

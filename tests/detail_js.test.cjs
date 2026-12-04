@@ -72,3 +72,18 @@ test('dashboard profit totals use a compact group in both detail requests', () =
         assert.equal(url.searchParams.has('line'), false);
     }
 });
+
+test('arbitrary-period cash-flow details keep compact groups and all filters', () => {
+    const {context, urls} = setup();
+    const common = {label: 'Cash flow', lineGroup: 'net_profit', allocation: 'no_alloc', projects: ['Общее']};
+    context.showPeriodDetail({...common, start: '2026-10', end: '2026-11', detailUrl: '/api/period_detail'});
+    context.showPeriodDeviationDetail({...common, aStart: '2025-01', aEnd: '2025-11',
+        bStart: '2026-01', bEnd: '2026-11', deviationUrl: '/api/period_deviation_detail'});
+    for (const url of urls) {
+        assert.equal(url.searchParams.get('line_group'), 'net_profit');
+        assert.equal(url.searchParams.has('line'), false);
+        assert.equal(url.searchParams.get('allocation'), 'no_alloc');
+        assert.equal(url.searchParams.get('project'), 'Общее');
+        assert.ok(url.href.length < 500);
+    }
+});

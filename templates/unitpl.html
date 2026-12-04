@@ -4,10 +4,14 @@
 <div class="d-flex justify-content-between align-items-end mb-3 flex-wrap gap-2">
     <div class="page-header">
         <div class="page-eyebrow">Бизнес отчёты</div>
-        <h1 class="page-title">UNIT+PL — вся история и план вперёд одной строкой, тыс. руб.</h1>
-        <p class="page-subtitle">Факт там, где он есть за месяц; иначе — план (столбцы отмечены курсивом).</p>
+        <h1 class="page-title">UNIT+PL — факт и прогноз по месяцам, тыс. руб.</h1>
+        <p class="page-subtitle">Факт там, где он есть за месяц; иначе — выбранный сценарий (по умолчанию прогноз, как в Excel).</p>
     </div>
     <form class="toolbar" method="get">
+        <select name="forecast" aria-label="Сценарий месяцев без факта" class="form-select form-select-sm" onchange="this.form.submit()">
+            <option value="прогноз" {% if data.pf_forecast=='прогноз' %}selected{% endif %}>Без факта: прогноз</option>
+            <option value="план" {% if data.pf_forecast=='план' %}selected{% endif %}>Без факта: план</option>
+        </select>
         <span class="small text-secondary">Диапазон:</span>
         <select name="start" class="form-select form-select-sm" onchange="this.form.submit()">
             {% for p in data.full_periods_meta %}
@@ -34,7 +38,7 @@
                 <thead>
                 <tr>
                     <th class="label-col">Статья</th>
-                    {% for p in data.periods_meta %}<th class="{% if p.pf == 'план' %}fst-italic text-secondary{% endif %}">{{ p.label }}</th>{% endfor %}
+                    {% for p in data.periods_meta %}<th class="{% if p.pf != 'факт' %}fst-italic text-secondary{% endif %}" title="{{ p.pf }}">{{ p.label }}{% if p.pf != 'факт' %}<br><small>{{ p.pf }}</small>{% endif %}</th>{% endfor %}
                     <th>Δ ({{ data.endpoint_a.label }} − {{ data.endpoint_b.label }})</th>
                 </tr>
                 </thead>
@@ -49,7 +53,8 @@
                     {% set p = data.periods_meta[loop.index0] %}
                     {% if row.lines and v %}
                     <td class="amount-cell {% if v > 0 %}val-pos{% elif v < 0 %}val-neg{% endif %}"
-                        data-lines='{{ row.lines | tojson }}' data-year="{{ p.year }}" data-month="{{ p.month }}"
+                        {% if row.detail_group %}data-line-group="{{ row.detail_group }}"{% else %}data-lines='{{ row.lines | tojson }}'{% endif %}
+                        data-year="{{ p.year }}" data-month="{{ p.month }}"
                         data-pf="{{ p.pf }}" data-label="{{ row.label }}" data-focus="statya">{{ '%.1f'|format(v) }}</td>
                     {% else %}
                     <td class="{% if v > 0 %}val-pos{% elif v < 0 %}val-neg{% endif %}">{{ '%.1f'|format(v) if v else '—' }}</td>
@@ -58,7 +63,8 @@
                     {% set eff = row.endpoint_delta * (row.polarity or 1) %}
                     {% if row.lines and row.endpoint_delta %}
                     <td class="delta-cell {% if eff > 0 %}val-pos{% elif eff < 0 %}val-neg{% endif %}"
-                        data-lines='{{ row.lines | tojson }}' data-polarity="{{ row.polarity or 1 }}"
+                        {% if row.detail_group %}data-line-group="{{ row.detail_group }}"{% else %}data-lines='{{ row.lines | tojson }}'{% endif %}
+                        data-polarity="{{ row.polarity or 1 }}"
                         data-a="{{ data.endpoint_a.pf }}:{{ data.endpoint_a.year }}:{{ data.endpoint_a.month }}"
                         data-b="{{ data.endpoint_b.pf }}:{{ data.endpoint_b.year }}:{{ data.endpoint_b.month }}"
                         data-label="{{ row.label }}">{{ '%.1f'|format(row.endpoint_delta) }}</td>

@@ -43,7 +43,9 @@ _MONTH_NAMES = {
     'июль': 7, 'август': 8, 'сентябрь': 9, 'октябрь': 10, 'ноябрь': 11, 'декабрь': 12,
 }
 
-BONUS_LINES = pr.BONUS_LINES  # ['Бонус Генерального директора', 'Бонус Руководитель взыскания']
+# Автоматический расчёт старого конвейера может создавать только начисления.
+# Оплаты и сторно — самостоятельные проводки источника, не расчётные строки.
+BONUS_LINES = pr.BONUS_ACCRUAL_LINES
 CEO_BONUS_RATE = 0.03
 HEAD_COLLECTIONS_BONUS_RATE = 0.015
 
@@ -161,29 +163,41 @@ def compute_profit(schema, period):
 CEO_NAME = 'Мезенцев Сергей Сергеевич'
 HEAD_COLLECTIONS_NAME = 'Кожевников Антон Алексеевич'
 
-# По решению пользователя: строка бонуса — это просто расчётная величина от
-# прибыли, а не классифицированная проводка (готовой строки "Бонус..." нет ни
-# в public, ни в истории — узел 194 в KNIME ни разу не запускался в проде,
-# у обоих людей "Строка отчета" в их реальных ЗП/премиях = NULL). Поэтому не
-# клонируем несуществующий шаблон, а собираем строку сами: только то, что
-# реально нужно для агрегации (Период/Распределение/п_ф/Строка отчета/Сумма),
-# остальные классификационные колонки (Статья, СтатьяСвод, СтатьяУровень0-4,
-# Тип Кошелька и т.п.) оставляем NULL — это сознательно держит бонус вне
-# GM/OIBDA-агрегации в FinancialData_GM (она группирует по СтатьяСвод), в
-# точности как в pl_report.svod1(), где БОНУСЫ — отдельная секция ПОСЛЕ
-# прибыли, а не часть Выручка/Переменные/Постоянные.
+# Признаки строки, созданной именно старым автоматическим расчётом ниже.
+# Новая отчётность содержит готовые начисления/оплаты/сторно: их суммы
+# являются первичными и не должны заменяться на 3%/1.5% от прибыли.
+_GENERATED_BONUS_WHERE = '''"Категория" = 'Бонус' AND "Признак" = 'финансы'
+    AND "Статья" IS NULL AND "Проект" = 'Общее'
+    AND "Контрагент_report" = 'Дирекция' AND "Распределение" = 'до распределения'
+    AND "Контрагент" = ANY(%s)'''
+
+
 def apply_bonuses(schema, period):
-    """Отступление от узла 194: вместо ручной вставки суммы — считаем 3%/1.5%
-    от прибыли месяца (см. compute_profit). Сумма — отрицательная (расход),
-    как и остальные ФОТ/расходные строки в этой таблице."""
+    """Сохраняет проводки новой схемы; старый расчёт — только при их отсутствии.
+
+    Ни план/прогноз, ни оплаты/сторно никогда не входят в область DELETE.
+    """
     profit = compute_profit(schema, period)
+    source_rows = query(
+        f'''SELECT "Строка отчета" AS line, SUM("Сумма") AS amount
+            FROM {schema}."FinancialData"
+            WHERE "Период" = %s AND "п_ф" = 'факт' AND "Строка отчета" = ANY(%s)
+              AND NOT COALESCE(("Строка отчета" = ANY(%s) AND {_GENERATED_BONUS_WHERE}), false)
+            GROUP BY "Строка отчета"''',
+        (period, pr.BONUS_LINES, BONUS_LINES, [CEO_NAME, HEAD_COLLECTIONS_NAME]),
+    )
+    if source_rows:
+        amounts = {r['line']: float(r['amount'] or 0) for r in source_rows}
+        return {'profit': profit, 'ceo_bonus': amounts.get(BONUS_LINES[0], 0),
+                'head_bonus': amounts.get(BONUS_LINES[1], 0), 'source_preserved': True}
     ceo_bonus = -round(profit * CEO_BONUS_RATE, 2)
     head_bonus = -round(profit * HEAD_COLLECTIONS_BONUS_RATE, 2)
 
     execute(
         f'''DELETE FROM {schema}."FinancialData"
-           WHERE "Период" = %s AND "Строка отчета" = ANY(%s)''',
-        (period, BONUS_LINES)
+           WHERE "Период" = %s AND "п_ф" = 'факт' AND "Строка отчета" = ANY(%s)
+             AND {_GENERATED_BONUS_WHERE}''',
+        (period, BONUS_LINES, [CEO_NAME, HEAD_COLLECTIONS_NAME])
     )
 
     cols = ['Распределение', 'Период', 'Признак', 'Категория', 'Проект',
@@ -336,6 +350,8 @@ def run_pipeline(schema, file_obj, started_by):
 
 
 def _format_bonus_detail(b):
+    if b.get('source_preserved'):
+        return 'Начисления, оплаты и сторно сохранены из источника; автоматический пересчёт не выполнялся'
     fmt = lambda v: f'{v:,.2f}'.replace(',', ' ')
     return (f'Прибыль {fmt(b["profit"])} ₽; бонус ГД {fmt(b["ceo_bonus"])} ₽; '
             f'бонус рук. взыскания {fmt(b["head_bonus"])} ₽')

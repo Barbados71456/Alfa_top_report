@@ -432,13 +432,20 @@ def svod2():
     return render_template('svod2.html', data=data, years=years, year=year, pf=pf, allocation=allocation)
 
 
+def _unit_forecast():
+    pf = request.args.get('forecast', 'прогноз')
+    if pf not in ('план', 'прогноз'):
+        raise BadRequest('Выберите план или прогноз для месяцев без факта')
+    return pf
+
+
 @app.route('/unitpl')
 @report_required
 def unitpl():
     start = request.args.get('start', type=int)
     end = request.args.get('end', type=int)
     allocation = request.args.get('allocation', 'all')
-    data = pr.unit_pl(start=start, end=end, allocation=allocation)
+    data = pr.unit_pl(pf_forecast=_unit_forecast(), start=start, end=end, allocation=allocation)
     return render_template('unitpl.html', data=data, allocation=allocation)
 
 
@@ -524,7 +531,7 @@ def period_comparison():
 @app.route('/api/period_detail')
 @report_required
 def api_period_detail():
-    lines = request.args.getlist('line')
+    lines = _detail_lines()
     if not lines:
         return {'error': 'line обязателен'}, 400
     try:
@@ -549,7 +556,7 @@ def api_period_detail():
 @app.route('/api/period_deviation_detail')
 @report_required
 def api_period_deviation_detail():
-    lines = request.args.getlist('line')
+    lines = _detail_lines()
     if not lines:
         return {'error': 'line обязателен'}, 400
     try:
@@ -1643,7 +1650,7 @@ def export_report(kind):
             start = request.args.get('start', type=int)
             end = request.args.get('end', type=int)
             allocation = request.args.get('allocation', 'all')
-            sheets = pr.export_unitpl(pr.unit_pl(start=start, end=end, allocation=allocation))
+            sheets = pr.export_unitpl(pr.unit_pl(pf_forecast=_unit_forecast(), start=start, end=end, allocation=allocation))
         elif kind == 'fot1':
             years = fr.get_available_years()
             year = request.args.get('year', type=int) or (years[-1] if years else date.today().year)

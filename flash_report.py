@@ -43,7 +43,6 @@ from db import execute, execute_values, query, query_one, transaction
 
 _XML_NS = {'ss': 'urn:schemas-microsoft-com:office:spreadsheet'}
 
-BONUS_LINES = None  # зарезервировано, не используется — flash не размечает бонусы
 
 
 def _norm_amount(v):
@@ -1132,7 +1131,11 @@ def month_breakdown(period):
     gm = totals['revenue'] + totals['variable']
     profit = gm + totals['fixed']
     net_profit = profit + totals['bonus'] + totals['investment'] + totals['financing']
-    return {'buckets': buckets, 'totals': totals, 'gm': gm, 'profit': profit, 'net_profit': net_profit}
+    bonus_groups = [dict(key=key, label=label,
+                         total=sum(float(r['amount']) for r in buckets['bonus'] if r['Строка отчета'] in lines))
+                    for key, label, lines in pr.BONUS_GROUPS]
+    return {'buckets': buckets, 'totals': totals, 'gm': gm, 'profit': profit,
+            'net_profit': net_profit, 'bonus_groups': bonus_groups}
 
 
 def by_project(period):

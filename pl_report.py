@@ -1,8 +1,7 @@
 """П&Л-отчётность: Свод1, Свод2, Dashboard1, Dashboard2, UNIT+PL.
 
 Структура строк построчно снята с формул эталонного Excel-отчёта
-(02_Отчетность_202606_fin_new.xlsx, листы Свод1/Свод2) и сверена с БД
-до копейки — см. контекст в ~/.claude/plans/inherited-twirling-dawn.md.
+(02_Отчетность_202611_fin_new.xlsx, листы Свод1/Свод2/UNIT+PL).
 Источник данных — reporting.pl_monthly (period, line, project, pf, amount),
 материализованное представление поверх public."FinancialData".
 """
@@ -67,7 +66,17 @@ FIXED_LINES = [
     'Обслуживание долга (проценты)',
 ]
 
-BONUS_LINES = ['Бонус Генерального директора', 'Бонус Руководитель взыскания']
+BONUS_ACCRUAL_LINES = ['Бонус Генерального директора', 'Бонус Руководитель взыскания']
+BONUS_PAYMENT_LINES = [f'{line} (оплата)' for line in BONUS_ACCRUAL_LINES]
+BONUS_REVERSAL_LINES = [f'{line} (сторно)' for line in BONUS_ACCRUAL_LINES]
+BONUS_GROUPS = [
+    ('bonus_accrual', 'Начисление бонусов', BONUS_ACCRUAL_LINES),
+    ('bonus_payment', 'Оплата бонусов', BONUS_PAYMENT_LINES),
+    ('bonus_reversal', 'Сторно начислений бонусов', BONUS_REVERSAL_LINES),
+]
+# Все три вида проводок уже имеют знак в источнике. Не инвертируем оплаты
+# или сторно и не пересчитываем начисления из процентов при построении отчёта.
+BONUS_LINES = BONUS_ACCRUAL_LINES + BONUS_PAYMENT_LINES + BONUS_REVERSAL_LINES
 INVESTMENT_LINE = 'Покупка портфелей (цессия)'
 # Денежные потоки финансирования не участвуют в операционной прибыли, но входят
 # в чистую прибыль / кэш-флоу. Единый список используется всеми отчётами.
@@ -95,14 +104,57 @@ SECTIONS = [
 ]
 
 # В анализе изменений остаток на начало не смешивается с оборотами периода:
-# это балансовая величина, а не доход/расход. Сам Dashboard2 остаётся без
-# изменений для совместимости с эталонным Excel.
+# это балансовая величина, а не доход/расход. Для сверки кэш-флоу с Свод1
+# остаток показываем отдельным мостом после операционной прибыли.
 COMPARISON_FIXED_LINES = [line for line in FIXED_LINES if line != OPENING_BALANCE_LINE]
 COMPARISON_SECTIONS = [
     ('  ВЫРУЧКА', REVENUE_LINES, 'Итого выручка'),
     ('  РАСХОДЫ ПЕРЕМЕННЫЕ', VARIABLE_LINES, 'Итого переменные'),
     ('  РАСХОДЫ ПОСТОЯННЫЕ', COMPARISON_FIXED_LINES, 'Итого постоянные'),
 ]
+PROFIT_DETAIL_GROUPS.update({
+    'operating_profit': REVENUE_LINES + VARIABLE_LINES + COMPARISON_FIXED_LINES,
+    'gross_margin': REVENUE_LINES + VARIABLE_LINES,
+})
+
+
+def financial_tail():
+    """Одинаковые статьи и формулы после прибыли во всех П&Л-отчётах.
+
+    Подытоги — только представление, а не слагаемые других итогов: каждый
+    результат суммируется непосредственно по уникальным исходным статьям.
+    """
+    rows = [{'kind': 'header', 'label': '  БОНУСЫ РУКОВОДИТЕЛЕЙ'}]
+    for key, label, lines in BONUS_GROUPS:
+        rows.extend({'kind': 'line', 'label': line, 'lines': [line]} for line in lines)
+        rows.append({'kind': 'subtotal', 'label': label, 'lines': lines, 'group': key})
+    rows.extend([
+        {'kind': 'subtotal', 'label': 'Прибыль после бонусов', 'lines': AFTER_BONUS_LINES,
+         'detail_group': 'after_bonus'},
+        {'kind': 'header', 'label': '  ИНВЕСТИЦИИ В ПОРТФЕЛИ'},
+        {'kind': 'line', 'label': INVESTMENT_LINE, 'lines': [INVESTMENT_LINE]},
+        {'kind': 'header', 'label': '  ФИНАНСИРОВАНИЕ'},
+    ])
+    rows.extend({'kind': 'line', 'label': line, 'lines': [line]} for line in FINANCING_LINES)
+    rows.extend([
+        {'kind': 'subtotal', 'label': 'Итого финансирование', 'lines': FINANCING_LINES},
+        {'kind': 'total', 'label': '💰 ЧИСТАЯ ПРИБЫЛЬ / КЭШ ФЛОУ', 'lines': ALL_LINES,
+         'detail_group': 'net_profit'},
+    ])
+    return rows
+
+
+def _monthly_financial_tail(by_line, detail=None):
+    rows = financial_tail()
+    for row in rows:
+        if row['kind'] == 'header':
+            continue
+        row['vals'] = _series(_sum_lines(by_line, row['lines']))
+        row['focus'] = 'statya'
+        if detail is not None and row['kind'] == 'line':
+            line_detail = detail.get(row['label'], {})
+            row['detail'] = [line_detail.get(m, []) for m in range(1, 13)]
+    return rows
 
 
 def line_bucket(line):
@@ -211,10 +263,9 @@ def svod1(year, pf='факт', allocation='all'):
     подсказкой при наведении на клиенте, без дополнительных запросов.
     allocation: 'all' (с распределением затрат, по умолчанию) / 'no_alloc' (без)."""
     by_line = _fetch_year(year, pf, allocation)
-    all_lines = REVENUE_LINES + VARIABLE_LINES + FIXED_LINES
     # Инвестиции/Финансирование кликабельны так же, как Выручка/Переменные/Постоянные —
     # тултип до СтатьяУровень3 нужен и для них, поэтому считаем деталь сразу на весь набор.
-    statya3_detail = _fetch_statya3_detail(year, pf, all_lines + [INVESTMENT_LINE] + FINANCING_LINES, allocation)
+    statya3_detail = _fetch_statya3_detail(year, pf, ALL_LINES, allocation)
     rows = []
     section_totals = {}
 
@@ -227,56 +278,20 @@ def svod1(year, pf='факт', allocation='all'):
                 continue
             line_detail = statya3_detail.get(line, {})
             rows.append({
-                'kind': 'line', 'label': line, 'vals': vals, 'focus': focus,
+                'kind': 'line', 'label': line, 'lines': [line], 'vals': vals, 'focus': focus,
                 'detail': [line_detail.get(m, []) for m in range(1, 13)],
             })
         total = _sum_lines(by_line, lines)
         section_totals[total_label] = total
-        rows.append({'kind': 'subtotal', 'label': total_label, 'vals': _series(total)})
+        rows.append({'kind': 'subtotal', 'label': total_label, 'lines': lines, 'vals': _series(total)})
 
     profit = _empty_months()
     for m in range(1, 13):
         profit[m] = (section_totals['Итого выручка'][m] + section_totals['Итого переменные'][m]
                      + section_totals['Итого постоянные'][m])
-    rows.append({'kind': 'total', 'label': 'ПРИБЫЛЬ', 'vals': _series(profit)})
-
-    rows.append({'kind': 'header', 'label': '  БОНУСЫ МЕНЕДЖЕРОВ (% от ЧП) — с июня 2026'})
-    for line in BONUS_LINES:
-        vals = _series(by_line.get(line, _empty_months()))
-        if _is_all_zero(vals):
-            continue
-        rows.append({'kind': 'line', 'label': line, 'vals': vals})
-    profit_after_bonus = _sum_lines(by_line, BONUS_LINES)
-    for m in range(1, 13):
-        profit_after_bonus[m] += profit[m]
-    rows.append({'kind': 'subtotal', 'label': 'Прибыль после бонусов', 'vals': _series(profit_after_bonus)})
-
-    rows.append({'kind': 'header', 'label': '  ИНВЕСТИЦИИ В ПОРТФЕЛИ'})
-    investment = by_line.get(INVESTMENT_LINE, _empty_months())
-    if not _is_all_zero(_series(investment)):
-        inv_detail = statya3_detail.get(INVESTMENT_LINE, {})
-        rows.append({
-            'kind': 'line', 'label': INVESTMENT_LINE, 'vals': _series(investment), 'focus': 'statya',
-            'detail': [inv_detail.get(m, []) for m in range(1, 13)],
-        })
-
-    rows.append({'kind': 'header', 'label': '  ФИНАНСИРОВАНИЕ'})
-    for line in FINANCING_LINES:
-        vals = _series(by_line.get(line, _empty_months()))
-        if _is_all_zero(vals):
-            continue
-        line_detail = statya3_detail.get(line, {})
-        rows.append({
-            'kind': 'line', 'label': line, 'vals': vals, 'focus': 'statya',
-            'detail': [line_detail.get(m, []) for m in range(1, 13)],
-        })
-    financing_total = _sum_lines(by_line, FINANCING_LINES)
-    rows.append({'kind': 'subtotal', 'label': 'Итого финансирование', 'vals': _series(financing_total)})
-
-    net_profit = _empty_months()
-    for m in range(1, 13):
-        net_profit[m] = profit_after_bonus[m] + financing_total[m] + investment[m]
-    rows.append({'kind': 'total', 'label': '💰 ЧИСТАЯ ПРИБЫЛЬ / КЭШ ФЛОУ', 'vals': _series(net_profit)})
+    rows.append({'kind': 'total', 'label': 'ПРИБЫЛЬ', 'lines': PROFIT_LINES, 'detail_group': 'profit', 'vals': _series(profit)})
+    rows.extend(_monthly_financial_tail(by_line, statya3_detail))
+    net_profit = _sum_lines(by_line, ALL_LINES)
 
     gm = _empty_months()
     for m in range(1, 13):
@@ -439,17 +454,19 @@ def svod2(year, pf='факт', allocation='all'):
     profit = _empty_months()
     for m in range(1, 13):
         profit[m] = revenue_total[m] + variable_total[m] + fixed_total[m]
-    rows.append({'kind': 'total', 'label': 'ПРИБЫЛЬ', 'vals': _series(profit)})
+    rows.append({'kind': 'total', 'label': 'ПРИБЫЛЬ', 'lines': PROFIT_LINES, 'detail_group': 'profit', 'vals': _series(profit)})
+    rows.extend(_monthly_financial_tail(by_line))
 
     for row in rows:
         if 'vals' in row:
             row['vals'] = row['vals'] + [sum(row['vals'])]
 
-    return {'rows': rows, 'months': MONTHS_RU + ['Итого'], 'profit': _series(profit)}
+    return {'rows': rows, 'months': MONTHS_RU + ['Итого'], 'profit': _series(profit),
+            'net_profit': _series(_sum_lines(by_line, ALL_LINES))}
 
 
-def unit_pl(pf_history='факт', pf_forecast='план', start=None, end=None, allocation='all'):
-    """UNIT+PL: непрерывный ряд по всей истории — факт там, где он есть, иначе план.
+def unit_pl(pf_history='факт', pf_forecast='прогноз', start=None, end=None, allocation='all'):
+    """UNIT+PL: факт там, где он есть, иначе выбранный прогноз/план.
     start/end — индексы диапазона (включительно) в полном списке периодов; None = весь ряд."""
     years = get_available_years()
     rows_by_line = {line: [] for line in ALL_LINES}
@@ -500,7 +517,6 @@ def unit_pl(pf_history='факт', pf_forecast='план', start=None, end=None,
 
     rows = []
     all_profit_lines = REVENUE_LINES + VARIABLE_LINES + FIXED_LINES
-    all_net_lines = all_profit_lines + BONUS_LINES + FINANCING_LINES + [INVESTMENT_LINE]
 
     for header, lines, total_label in SECTIONS:
         rows.append({'kind': 'header', 'label': header})
@@ -512,15 +528,21 @@ def unit_pl(pf_history='факт', pf_forecast='план', start=None, end=None,
         rows.append({'kind': 'subtotal', 'label': total_label, 'lines': lines,
                      'vals': subtotal_vals[sl], 'endpoint_delta': endpoint_delta(subtotal_vals)})
     rows.append({'kind': 'total', 'label': 'ПРИБЫЛЬ', 'lines': all_profit_lines,
+                 'detail_group': 'profit',
                  'vals': profit_series[sl], 'endpoint_delta': endpoint_delta(profit_series)})
-    rows.append({'kind': 'total', 'label': '💰 ЧИСТАЯ ПРИБЫЛЬ / КЭШ ФЛОУ', 'lines': all_net_lines,
-                 'vals': net_profit_series[sl], 'endpoint_delta': endpoint_delta(net_profit_series)})
+    for spec in financial_tail():
+        row = dict(spec)
+        if row['kind'] != 'header':
+            vals = [col_sum(row['lines'], i) for i in range(n_full)]
+            row.update(vals=vals[sl], endpoint_delta=endpoint_delta(vals))
+        rows.append(row)
 
     revenue_series = [col_sum(REVENUE_LINES, i) for i in range(n_full)]
     cost_series = [col_sum(VARIABLE_LINES, i) + col_sum(FIXED_LINES, i) for i in range(n_full)]
 
     return {
         'rows': rows,
+        'pf_forecast': pf_forecast,
         'periods': period_labels[sl],
         'periods_meta': periods_meta[sl],
         'full_periods_meta': periods_meta,
@@ -631,12 +653,13 @@ def dashboard2(month, series, deltas, projects=None, allocation='all'):
         add_section(header, lines)
         rows.append(comparison_row(total_label, lines, bold=True))
     add_profit('ПРИБЫЛЬ', 'profit')
-    add_section('  БОНУСЫ МЕНЕДЖЕРОВ (% от ЧП) — с июня 2026', BONUS_LINES)
-    add_profit('Прибыль после бонусов', 'after_bonus')
-    add_section('  ИНВЕСТИЦИИ В ПОРТФЕЛИ', [INVESTMENT_LINE])
-    add_section('  ФИНАНСИРОВАНИЕ', FINANCING_LINES)
-    rows.append(comparison_row('Итого финансирование', FINANCING_LINES, bold=True))
-    add_profit('💰 ЧИСТАЯ ПРИБЫЛЬ / КЭШ ФЛОУ', 'net_profit')
+    for spec in financial_tail():
+        if spec['kind'] == 'header':
+            rows.append(spec)
+        else:
+            row = comparison_row(spec['label'], spec['lines'], bold=spec['kind'] != 'line')
+            row.update(spec)
+            rows.append(row)
     return {'rows': rows, 'series': series, 'deltas': deltas, 'month_name': MONTHS_RU[month - 1]}
 
 
@@ -861,7 +884,7 @@ def period_comparison(start_a, end_a, start_b, end_b, mode='period', projects=No
 
     period_a = _comparison_period(start_a, end_a, mode)
     period_b = _comparison_period(start_b, end_b, mode)
-    all_lines = REVENUE_LINES + VARIABLE_LINES + COMPARISON_FIXED_LINES
+    all_lines = ALL_LINES
     project_filter = ' AND project = ANY(%s)' if projects else ''
     sql = f'''SELECT line,
                      COALESCE(SUM(amount) FILTER (WHERE period BETWEEN %s AND %s), 0) / 1000.0 AS value_a,
@@ -891,6 +914,7 @@ def period_comparison(start_a, end_a, start_b, end_b, mode='period', projects=No
             'kind': kind,
             'label': label,
             'lines': list(lines),
+            'detail_group': next((key for key, group in PROFIT_DETAIL_GROUPS.items() if group == lines), None),
             'value_a': value_a,
             'value_b': value_b,
             'delta': delta,
@@ -920,23 +944,37 @@ def period_comparison(start_a, end_a, start_b, end_b, mode='period', projects=No
     )
     fixed_costs = make_row('Постоянные расходы', COMPARISON_FIXED_LINES, kind='kpi')
 
+    rows.append(make_row('Операционная прибыль', REVENUE_LINES + VARIABLE_LINES + COMPARISON_FIXED_LINES, kind='subtotal'))
+    rows.append(make_row(OPENING_BALANCE_LINE, [OPENING_BALANCE_LINE]))
+    rows.append(make_row('ПРИБЫЛЬ', PROFIT_LINES, kind='total'))
+    for spec in financial_tail():
+        if spec['kind'] == 'header':
+            rows.append(spec)
+        else:
+            row = make_row(spec['label'], spec['lines'], kind=spec['kind'])
+            rows.append(row)
+            if row['kind'] == 'line':
+                detail_rows.append(row)
+    net_profit = make_row('Чистая прибыль / кэш флоу', ALL_LINES, kind='kpi')
+
     drivers = sorted(detail_rows, key=lambda row: -abs(row['delta']))[:8]
     return {
         'rows': rows,
-        'kpis': [revenue, gross_margin, operating_profit, fixed_costs],
+        'kpis': [revenue, gross_margin, operating_profit, fixed_costs, net_profit],
         'drivers': drivers,
         'period_a': period_a,
         'period_b': period_b,
         'mode': mode,
         'fact_only': True,
         'opening_balance_excluded': True,
+        'cash_flow_includes_opening_balance': True,
     }
 
 
 def dashboard1(month, series, deltas, projects=None, top_n=12, allocation='all'):
     """Dashboard1: Свод2-разбивка по портфелям, настраиваемые колонки сравнения (см.
     dashboard2). Кол-во SQL = 2 × число разных pf в series."""
-    all_lines = REVENUE_LINES + VARIABLE_LINES + FIXED_LINES
+    all_lines = ALL_LINES
     by_pf = defaultdict(set)
     for pf, year in series:
         by_pf[pf].add(year)
@@ -982,6 +1020,16 @@ def dashboard1(month, series, deltas, projects=None, top_n=12, allocation='all')
             mm_gm = {(pf, yr): agg(month_map, pf, yr, gm_lines) for pf, yr in series}
             ym_gm = {(pf, yr): agg(ytd_map, pf, yr, gm_lines) for pf, yr in series}
             rows.append(_series_row('GM (Валовая прибыль)', series, deltas, mm_gm, ym_gm, bold=True, lines=gm_lines, project=projects))
+    for spec in [{'kind': 'total', 'label': 'ПРИБЫЛЬ', 'lines': PROFIT_LINES, 'detail_group': 'profit'}, *financial_tail()]:
+        if spec['kind'] == 'header':
+            rows.append(spec)
+            continue
+        mm = {(pf, yr): agg(month_map, pf, yr, spec['lines']) for pf, yr in series}
+        ym = {(pf, yr): agg(ytd_map, pf, yr, spec['lines']) for pf, yr in series}
+        row = _series_row(spec['label'], series, deltas, mm, ym,
+                          bold=spec['kind'] != 'line', lines=spec['lines'], project=projects)
+        row.update(spec)
+        rows.append(row)
     return {'rows': rows, 'series': series, 'deltas': deltas, 'month_name': MONTHS_RU[month - 1]}
 
 
@@ -1357,13 +1405,17 @@ def counterparty_series(contragents, pf='факт', projects=None, date_from=Non
     rows = query(sql, params)
 
     by_period = defaultdict(lambda: {'revenue': 0.0, 'variable': 0.0, 'fixed': 0.0,
-                                      'bonus': 0.0, 'investment': 0.0, 'financing': 0.0})
+                                      'bonus': 0.0, 'investment': 0.0, 'financing': 0.0,
+                                      **{key: 0.0 for key, _, _ in BONUS_GROUPS}})
     for r in rows:
         amount = float(r['amount'] or 0)
         bucket = line_bucket(r['line'])
         if bucket is None:
             continue
         by_period[r['period']][bucket] += amount
+        for key, _, lines in BONUS_GROUPS:
+            if r['line'] in lines:
+                by_period[r['period']][key] += amount
 
     periods = sorted(by_period)
     table = []
@@ -1376,6 +1428,7 @@ def counterparty_series(contragents, pf='факт', projects=None, date_from=Non
             'revenue': d['revenue'], 'variable': d['variable'], 'fixed': d['fixed'],
             'profit': profit, 'investment': d['investment'], 'financing': d['financing'],
             'net_profit': net_profit,
+            **{key: d[key] for key, _, _ in BONUS_GROUPS},
         })
 
     def _total(key):
@@ -1394,6 +1447,8 @@ def counterparty_series(contragents, pf='факт', projects=None, date_from=Non
         'total_investment': _total('investment'),
         'total_financing': _total('financing'),
         'total_net_profit': _total('net_profit'),
+        'bonus_groups': BONUS_GROUPS,
+        **{f'total_{key}': _total(key) for key, _, _ in BONUS_GROUPS},
     }
 
 
@@ -1450,6 +1505,10 @@ def overview_data(year, pf='факт', allocation='all'):
         'gm_lines': REVENUE_LINES + VARIABLE_LINES,
         'profit_lines': REVENUE_LINES + VARIABLE_LINES + FIXED_LINES,
         'investment_lines': [INVESTMENT_LINE], 'financing_lines': FINANCING_LINES,
+        'net_profit_lines': ALL_LINES,
+        'bonus_groups': [dict(key=key, label=label, lines=lines,
+                              cur=sums(cur, lines), prev=sums(prev, lines))
+                         for key, label, lines in BONUS_GROUPS],
     }
 
 
@@ -1504,7 +1563,7 @@ def export_period_comparison(data):
         ['Период A', label_a],
         ['Период B', label_b],
         ['Режим', 'Накопительно с начала года' if data['mode'] == 'ytd' else 'За выбранный период'],
-        ['Остатки на начало', 'Исключены как балансовая величина'],
+        ['Остатки на начало', 'Исключены из операционной прибыли; включены отдельно в кэш-флоу, как в Свод1'],
     ]
     return [
         ('Анализ изменений', headers, rows),
@@ -1521,14 +1580,20 @@ def export_overview(data):
          data['net_profit_cur'][i], data['gm_pct_cur'][i], data['gm_pct_prev'][i]]
         for i, m in enumerate(data['months'])
     ]
+    for group in data['bonus_groups']:
+        headers.extend([f'{group["label"]} {data["year"]}', f'{group["label"]} {data["prev_year"]}'])
+        for i, row in enumerate(rows):
+            row.extend([group['cur'][i], group['prev'][i]])
     return [('Обзор', headers, rows)]
 
 
 def export_counterparty(data):
-    headers = ['Месяц', 'Выручка', 'Переменные', 'Постоянные', 'Прибыль', 'Инвестиции в портфели',
+    headers = ['Месяц', 'Выручка', 'Переменные', 'Постоянные', 'Прибыль',
+               *[label for _, label, _ in BONUS_GROUPS], 'Инвестиции в портфели',
                'Финансирование', 'Чистая прибыль / Кэш флоу']
     rows = [
-        [r['period'], r['revenue'], r['variable'], r['fixed'], r['profit'], r['investment'],
+        [r['period'], r['revenue'], r['variable'], r['fixed'], r['profit'],
+         *[r[key] for key, _, _ in BONUS_GROUPS], r['investment'],
          r['financing'], r['net_profit']]
         for r in data['table']
     ]

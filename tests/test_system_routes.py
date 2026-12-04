@@ -67,6 +67,47 @@ def month_review_web(web, monkeypatch):
     return web
 
 
+@pytest.mark.parametrize('path', ['/svod1?year=2026', '/svod2?year=2026',
+                                 '/dashboard1?month=11', '/dashboard2?month=11', '/unitpl'])
+def test_bonus_rows_render_on_all_financial_views(web, monkeypatch, path):
+    module, client, _ = web
+    pr = module.pr
+    monkeypatch.setattr(pr, '_fetch_year', lambda *args: {})
+    monkeypatch.setattr(pr, '_fetch_statya3_detail', lambda *args: {})
+    monkeypatch.setattr(pr, '_project_hierarchy', lambda *args: [])
+    monkeypatch.setattr(pr, '_project_hierarchy_gm', lambda *args: [])
+    monkeypatch.setattr(pr, '_batched_fetch', lambda *args, **kwargs: ({}, {}))
+    monkeypatch.setattr(pr, '_fetch_all_years', lambda years, *args: {y: {} for y in years})
+    monkeypatch.setattr(pr, 'svod1_month_review', lambda *args, **kwargs: {'month': None, 'months': pr.MONTHS_FULL_RU})
+    result = client.get(path)
+    assert result.status_code == 200
+    html = result.get_data(as_text=True)
+    for line in pr.BONUS_LINES:
+        assert line in html
+    for _, label, _ in pr.BONUS_GROUPS:
+        assert label in html
+
+
+@pytest.mark.parametrize('endpoint,params', [
+    ('period_detail', {'start': '2026-11', 'end': '2026-11'}),
+    ('period_deviation_detail', {'a_start': '2026-10', 'a_end': '2026-10', 'b_start': '2026-11', 'b_end': '2026-11'}),
+])
+def test_period_cash_flow_drill_group_contains_all_bonus_articles(web, monkeypatch, endpoint, params):
+    module, client, _ = web
+    detail = Mock(return_value={'total': 1})
+    monkeypatch.setattr(module.pr, endpoint, detail)
+    result = client.get('/api/' + endpoint, query_string={**params, 'line_group': 'net_profit'})
+    assert result.status_code == 200
+    assert detail.call_args.args[0] == module.pr.ALL_LINES
+    assert set(module.pr.BONUS_LINES) <= set(detail.call_args.args[0])
+
+
+@pytest.mark.parametrize('path', ['/unitpl?forecast=wrong', '/export/unitpl?forecast=wrong'])
+def test_unit_forecast_rejects_unknown_scenario(web, path):
+    _, client, _ = web
+    assert client.get(path).status_code == 400
+
+
 def test_svod1_month_review_renders_with_independent_fact_scenario(month_review_web, monkeypatch):
     module, client, _ = month_review_web
     def comparison_query(sql, params):

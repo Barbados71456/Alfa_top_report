@@ -230,7 +230,8 @@ function initPeriodComparisonCells(root) {
         if (cell.dataset.periodAmountInit) return;
         cell.dataset.periodAmountInit = '1';
         cell.addEventListener('click', () => showPeriodDetail({
-            lines: JSON.parse(cell.dataset.lines),
+            lines: cell.dataset.lines ? JSON.parse(cell.dataset.lines) : [],
+            lineGroup: cell.dataset.lineGroup,
             projects: cell.dataset.projects ? JSON.parse(cell.dataset.projects) : null,
             start: cell.dataset.start,
             end: cell.dataset.end,
@@ -248,7 +249,8 @@ function initPeriodComparisonCells(root) {
         if (cell.dataset.periodDeltaInit) return;
         cell.dataset.periodDeltaInit = '1';
         cell.addEventListener('click', () => showPeriodDeviationDetail({
-            lines: JSON.parse(cell.dataset.lines),
+            lines: cell.dataset.lines ? JSON.parse(cell.dataset.lines) : [],
+            lineGroup: cell.dataset.lineGroup,
             projects: cell.dataset.projects ? JSON.parse(cell.dataset.projects) : null,
             aStart: cell.dataset.aStart,
             aEnd: cell.dataset.aEnd,
@@ -276,7 +278,7 @@ function showPeriodDetail(opts) {
     const params = new URLSearchParams({
         start: opts.start, end: opts.end, allocation: opts.allocation,
     });
-    opts.lines.forEach(line => params.append('line', line));
+    setDetailLines(params, opts);
     if (opts.projects) opts.projects.forEach(project => params.append('project', project));
     if (opts.department) params.set('department', opts.department);
     if (opts.employee) params.set('employee', opts.employee);
@@ -302,7 +304,7 @@ function showPeriodDeviationDetail(opts) {
         b_start: opts.bStart, b_end: opts.bEnd,
         allocation: opts.allocation,
     });
-    opts.lines.forEach(line => params.append('line', line));
+    setDetailLines(params, opts);
     if (opts.projects) opts.projects.forEach(project => params.append('project', project));
     if (opts.department) params.set('department', opts.department);
     if (opts.employee) params.set('employee', opts.employee);
