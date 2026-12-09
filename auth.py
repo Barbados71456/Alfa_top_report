@@ -43,7 +43,9 @@ def login_required(f):
             except Exception:
                 current_app.logger.exception('Не удалось проверить текущего пользователя')
                 return {'error': 'Не удалось проверить доступ. Повторите попытку позже.'}, 503
-            if not g.current_user or not g.current_user['is_active']:
+            # Legacy accounts have NULL here and are shown as active in admin.
+            # Authentication and subsequent requests must use the same rule.
+            if not g.current_user or g.current_user['is_active'] is False:
                 session.clear()
             else:
                 session['role'] = g.current_user['role']

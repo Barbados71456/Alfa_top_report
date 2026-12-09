@@ -89,20 +89,14 @@ def execute_autocommit(sql, statement_timeout_ms=60000):
         conn.close()
 
 
-def execute(sql, params=None):
-    if has_app_context():
-        conn = _request_connection()
+def execute(sql, params=None, *, statement_timeout_ms=None, lock_timeout_ms=None):
+    with transaction() as conn:
         with conn.cursor() as cur:
+            if statement_timeout_ms is not None:
+                cur.execute('SELECT set_config(%s, %s, true)', ('statement_timeout', str(statement_timeout_ms)))
+            if lock_timeout_ms is not None:
+                cur.execute('SELECT set_config(%s, %s, true)', ('lock_timeout', str(lock_timeout_ms)))
             cur.execute(sql, params or ())
-        conn.commit()
-        return
-    conn = _connect()
-    try:
-        with conn.cursor() as cur:
-            cur.execute(sql, params or ())
-        conn.commit()
-    finally:
-        conn.close()
 
 
 def execute_returning(sql, params=None):

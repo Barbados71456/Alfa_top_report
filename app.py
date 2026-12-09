@@ -10,7 +10,7 @@ from flask import Flask, render_template, request, redirect, url_for, session, f
 from itsdangerous import BadSignature, URLSafeSerializer
 from werkzeug.exceptions import BadRequest
 from psycopg2 import Error as DatabaseError
-from psycopg2.errors import UniqueViolation
+from psycopg2.errors import ForeignKeyViolation, LockNotAvailable, QueryCanceled, UniqueViolation
 
 from config import Config
 from auth import admin_required, report_required, classifier_required, login_required, authenticate_user, set_password
@@ -1567,7 +1567,20 @@ def admin_users_delete(user_id):
         return redirect(url_for('admin_users'))
     user = query('SELECT username FROM users WHERE id = %s', (user_id,))
     if user:
-        execute('DELETE FROM users WHERE id = %s', (user_id,))
+        try:
+            execute('DELETE FROM users WHERE id = %s', (user_id,),
+                    statement_timeout_ms=10000, lock_timeout_ms=3000)
+        except ForeignKeyViolation:
+            flash(
+                f'Пользователь «{user[0]["username"]}» связан с расходами или другими записями. '
+                'Удаление отменено, данные сохранены. Чтобы закрыть доступ, снимите '
+                'галочку «Активен» и нажмите «Сохранить».',
+                'warning',
+            )
+            return redirect(url_for('admin_users'))
+        except (LockNotAvailable, QueryCanceled):
+            flash('База данных занята. Пользователь не удалён. Повторите попытку позже.', 'warning')
+            return redirect(url_for('admin_users'))
         audit.log_action(session.get('username'), 'delete_user', f'user_id={user_id} username={user[0]["username"]}')
         flash(f'Пользователь «{user[0]["username"]}» удалён', 'success')
     return redirect(url_for('admin_users'))

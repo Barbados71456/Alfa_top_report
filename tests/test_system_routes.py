@@ -170,6 +170,76 @@ def test_disabled_user_cannot_keep_using_existing_session(web):
         assert 'user_id' not in session
 
 
+def test_legacy_null_active_account_keeps_its_session(web, monkeypatch):
+    module, client, user = web
+    user['is_active'] = None
+    monkeypatch.setattr(module, 'query', Mock(return_value=[]))
+    assert client.get('/admin/users').status_code == 200
+    with client.session_transaction() as session:
+        assert session['user_id'] == user['id']
+
+
+def test_deleted_account_loses_access_on_its_next_request(web, monkeypatch):
+    import auth
+    _, client, _ = web
+    monkeypatch.setattr(auth, 'query_one', Mock(return_value=None))
+    response = client.get('/svod1')
+    assert response.status_code == 302 and response.location.endswith('/login')
+    with client.session_transaction() as session:
+        assert 'user_id' not in session
+
+
+@pytest.mark.parametrize('error_type,expected', [
+    ('ForeignKeyViolation', 'данные сохранены'),
+    ('LockNotAvailable', 'База данных занята'),
+    ('QueryCanceled', 'База данных занята'),
+])
+def test_failed_user_deletion_returns_to_admin_without_server_error(web, monkeypatch, error_type, expected):
+    import psycopg2.errors
+    module, client, _ = web
+    monkeypatch.setattr(module, 'query', Mock(return_value=[{'username': 'linked-user'}]))
+    mutation = Mock(side_effect=getattr(psycopg2.errors, error_type)())
+    monkeypatch.setattr(module, 'execute', mutation)
+    result = client.post('/admin/users/4/delete')
+    assert result.status_code == 302 and result.location.endswith('/admin/users')
+    mutation.assert_called_once_with('DELETE FROM users WHERE id = %s', (4,),
+                                     statement_timeout_ms=10000, lock_timeout_ms=3000)
+    module.audit.log_action.assert_not_called()
+    with client.session_transaction() as session:
+        assert any(category == 'warning' and expected in text for category, text in session['_flashes'])
+
+
+def test_unlinked_user_can_be_deleted(web, monkeypatch):
+    module, client, _ = web
+    monkeypatch.setattr(module, 'query', Mock(return_value=[{'username': 'duplicate-user'}]))
+    mutation = Mock()
+    monkeypatch.setattr(module, 'execute', mutation)
+    result = client.post('/admin/users/15/delete')
+    assert result.status_code == 302 and result.location.endswith('/admin/users')
+    mutation.assert_called_once()
+    module.audit.log_action.assert_called_once_with('test-admin', 'delete_user', 'user_id=15 username=duplicate-user')
+
+
+def test_administrator_cannot_delete_self(web, monkeypatch):
+    module, client, user = web
+    mutation = Mock()
+    monkeypatch.setattr(module, 'execute', mutation)
+    result = client.post(f'/admin/users/{user["id"]}/delete')
+    assert result.status_code == 302 and result.location.endswith('/admin/users')
+    mutation.assert_not_called()
+
+
+def test_administrator_can_reset_password_for_exact_account(web, monkeypatch):
+    module, client, _ = web
+    monkeypatch.setattr(module, 'query', Mock(return_value=[{'username': 'account'}]))
+    change = Mock()
+    monkeypatch.setattr(module, 'set_password', change)
+    result = client.post('/admin/users/4/password', data={'password': 'replacement-test-password'})
+    assert result.status_code == 302 and result.location.endswith('/admin/users')
+    change.assert_called_once_with('account', 'replacement-test-password')
+    assert 'replacement-test-password' not in str(module.audit.log_action.call_args)
+
+
 def test_changed_role_is_used_immediately(web):
     _, client, user = web
     user['role'] = 'shareholder'
