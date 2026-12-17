@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}Сверка займов — Alfa Top Report{% endblock %}
+{% block content %}
+<div class="page-header mb-3">
+    <div class="page-eyebrow">ФОТ и займы</div>
+    <h1 class="page-title">{{ 'Проверка остатков' if preview else 'Сверка займов по договорам' }}</h1>
+</div>
+{% if error %}<div class="alert alert-danger" role="alert">{{ error }}</div>{% endif %}
+<form method="post" class="card p-3" autocomplete="off">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="row g-3 mb-3">
+    {% for field, title in [('as_of', 'Дата сверки'), ('extra_label', 'Название второго портфеля'),
+                            ('own_total', 'Наши кредиты, ₽'), ('extra_total', 'Только второй портфель, ₽')] %}
+        <label class="col-md-3">{{ title }}
+            <input type="{{ 'date' if field == 'as_of' else 'text' }}" class="form-control mt-1"
+                   name="{{ field }}" value="{{ form.get(field, '') }}" required {% if preview %}readonly{% endif %}>
+        </label>
+    {% endfor %}
+    </div>
+    {% if preview %}
+    <textarea name="rows" hidden readonly>{{ form.rows }}</textarea>
+    <div class="table-responsive">
+        <table class="table report-table">
+            <thead><tr><th>Портфель</th><th>Кредитор</th><th>Договор</th><th>Остаток, ₽</th>
+                <th>Номер для поиска</th><th>Дата привлечения</th><th>Привлечение, ₽</th></tr></thead>
+            <tbody>
+            {% for row in preview %}
+                <tr><td>{{ 'Наши кредиты' if row.scope == 1 else form.extra_label }}</td>
+                    <td>{{ row.lender }}</td><td>{{ row.contract }}</td>
+                    <td>{{ '{:,.2f}'.format(row.balance).replace(',', ' ') }}</td>
+                    <td>{{ row.ref or '—' }}</td><td>{{ row.draw_date or '—' }}</td>
+                    <td>{{ '{:,.2f}'.format(row.confirmed_draw).replace(',', ' ') if row.confirmed_draw else '—' }}</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <p>Оба итога совпали. Сохранение установит контрольные остатки по договорам. Исходные проводки останутся без изменений.</p>
+    <div class="d-flex gap-2">
+        <button class="btn btn-outline-secondary" name="action" value="edit">Исправить</button>
+        <button class="btn btn-primary" name="action" value="confirm">Подтвердить и сохранить</button>
+    </div>
+    {% else %}
+    <label class="form-label" for="loan-rows">По одному договору на строку, без заголовка</label>
+    <p class="small mb-1">Разделитель — табуляция или |. Для наших кредитов укажите 1, для второго портфеля — 2.</p>
+    <p class="small mb-1">Портфель | Кредитор | Договор | Остаток, ₽ | Номер для поиска | Дата привлечения | Сумма привлечения, ₽</p>
+    <p class="small">Последние три поля можно пропустить. Если номер неизвестен, оставьте поле пустым.
+        Дату в формате ГГГГ-ММ-ДД и сумму указывайте только для подтверждённого привлечения, уже учтённого в остатке.</p>
+    <textarea id="loan-rows" name="rows" class="form-control font-monospace mb-3" rows="12" required>{{ form.get('rows', '') }}</textarea>
+    <div><button class="btn btn-primary" name="action" value="preview">Проверить остатки</button></div>
+    {% endif %}
+</form>
+{% endblock %}

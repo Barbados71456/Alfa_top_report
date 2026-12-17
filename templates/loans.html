@@ -1,10 +1,25 @@
 {% extends "base.html" %}
 {% block title %}Займы — Alfa Top Report{% endblock %}
+{% macro money(value) -%}
+    {{ '{:,.2f}'.format(value).replace(',', ' ').replace('.', ',') if value is not none else '—' }}
+{%- endmacro %}
 {% block content %}
+{% set cp = data.checkpoint %}
 <div class="d-flex justify-content-between align-items-end mb-3 flex-wrap gap-2">
     <div class="page-header">
         <div class="page-eyebrow">ФОТ и займы</div>
         <h1 class="page-title">Займы — {{ data.month_name }} {{ data.year }}, руб.</h1>
+        {% if cp %}
+        <p class="page-subtitle">Сверка с бухгалтерией на {{ cp.as_of.strftime('%d.%m.%Y') }}.
+            {% if cp.through and cp.through > cp.as_of %}
+            Учтены подтверждённые операции после сверки по {{ cp.through.strftime('%d.%m.%Y') }} включительно.
+            {% else %}
+            После сверки в расчёт пока не вошли новые операции.
+            {% endif %}
+        </p>
+        {% elif pf == 'факт' and series.note %}
+        <p class="page-subtitle">За этот период показан прежний расчёт по операциям до сверки.</p>
+        {% endif %}
     </div>
     <form class="toolbar" method="get">
         <select name="month" class="form-select form-select-sm" onchange="this.form.submit()">
@@ -17,14 +32,127 @@
             <option value="факт" {% if pf=='факт' %}selected{% endif %}>Факт</option>
             <option value="план" {% if pf=='план' %}selected{% endif %}>План</option>
         </select>
+        {% if session.get('role') == 'admin' %}
+        <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('loan_import') }}">Сверка остатков</a>
+        {% endif %}
         <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('export_report', kind='loans') }}?{{ request.query_string.decode() }}"><i class="bi bi-download"></i> Скачать Excel</a>
     </form>
 </div>
 
+{% if cp %}
+<div class="row g-3 mb-3">
+    {% for portfolio in (cp.own, cp.extra) %}
+    <div class="col-md-6">
+        <div class="card kpi-card p-3 h-100">
+            <div class="kpi-label">{{ portfolio.label }}</div>
+            <div class="kpi-value">{{ money(portfolio.total) }} ₽</div>
+            {% if loop.first %}
+            <span class="small text-secondary">Основной долг на графике</span>
+            {% else %}
+            <span class="small text-secondary">Отдельный портфель</span>
+            <details class="small mt-1">
+                <summary>Оба портфеля вместе</summary>
+                <strong>{{ money(cp.combined) }} ₽</strong>
+            </details>
+            {% endif %}
+        </div>
+    </div>
+    {% endfor %}
+</div>
+{% if cp.pending %}
+<details class="alert alert-warning">
+    <summary>Операции на согласовании ({{ cp.pending|length }}) пока исключены из остатков</summary>
+    <div class="table-responsive mt-2">
+        <table class="table table-sm report-table mb-0">
+            <thead><tr><th>Дата</th><th class="label-col">Контрагент</th><th class="text-end">Сумма</th><th class="label-col">Причина</th></tr></thead>
+            <tbody>
+            {% for item in cp.pending %}
+                <tr>
+                    <td class="text-start">{{ item.date.strftime('%d.%m.%Y') if item.date else '—' }}</td>
+                    <td class="label-col">{{ item.lender or '—' }}</td>
+                    <td>{{ money(item.amount) }}</td>
+                    <td class="label-col">{{ item.reason }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</details>
+{% endif %}
+{% endif %}
+
 <div class="card p-3 mb-4">
     <canvas id="loansChart" height="70"></canvas>
+    {% if series.note %}<p class="small text-secondary mb-0 mt-2">{{ series.note }}</p>{% endif %}
 </div>
 
+{% if cp %}
+{% for portfolio in (cp.own, cp.extra) %}
+<section class="card p-3 mb-3">
+    <h2 class="h6 mb-2">{{ portfolio.label }}</h2>
+    <div class="table-responsive">
+        <table class="table report-table mb-0">
+            <thead>
+            <tr class="text-end">
+                <th class="label-col">Кредитор и договор</th>
+                <th>На {{ cp.as_of.strftime('%d.%m.%Y') }}</th>
+                <th>Получено после сверки</th>
+                <th>Возврат после сверки</th>
+                <th>Остаток</th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for r in portfolio.rows %}
+            <tr>
+                <td class="label-col">
+                    {{ r.lender }}
+                    <div class="small text-secondary">{{ r.contract }}</div>
+                    {% if r.confirmed_draw %}
+                    <div class="small">В сверку включено {{ money(r.confirmed_draw) }} ₽{% if r.draw_date %} от {{ r.draw_date.strftime('%d.%m.%Y') }}{% endif %}</div>
+                    {% endif %}
+                </td>
+                <td>{{ money(r.balance) }}</td>
+                <td>{{ money(r.draw) if r.draw else '—' }}</td>
+                <td>{{ money(r.repay) if r.repay else '—' }}</td>
+                <td class="fw-semibold">{{ money(r.closing) }}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+            <tfoot><tr class="row-bold">
+                <td class="label-col">Итого</td>
+                <td>{{ money(portfolio.rows|sum(attribute='balance')) }}</td>
+                <td>{{ money(portfolio.rows|sum(attribute='draw')) }}</td>
+                <td>{{ money(portfolio.rows|sum(attribute='repay')) }}</td>
+                <td>{{ money(portfolio.total) }}</td>
+            </tr></tfoot>
+        </table>
+    </div>
+</section>
+{% endfor %}
+{% if data.raw %}
+<details class="card p-3">
+    <summary>Исходные операции за {{ data.month_name }} {{ data.year }} · без сверки</summary>
+    <p class="small text-secondary my-2">Месячная загрузка без проверки договоров. Эти суммы могут уже входить в остатки выше.</p>
+    <div class="table-responsive">
+        <table class="table table-sm report-table mb-0">
+            <thead><tr class="text-end"><th class="label-col">Кредитор</th><th>Привлечение</th><th>Возврат</th><th>Проценты</th></tr></thead>
+            <tbody>
+            {% for r in data.raw.rows if r.draw or r.repay or r.interest %}
+            <tr>
+                <td class="label-col">{{ r.lender }}</td>
+                <td>{{ money(r.draw) if r.draw else '—' }}</td>
+                <td>{{ money(r.repay) if r.repay else '—' }}</td>
+                <td>{{ money(r.interest) if r.interest else '—' }}</td>
+            </tr>
+            {% else %}
+            <tr><td class="text-center text-secondary" colspan="4">В источнике нет операций за выбранный месяц.</td></tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</details>
+{% endif %}
+{% else %}
 <div class="card p-3 table-responsive">
     <table class="table report-table mb-0">
         <thead>
@@ -62,6 +190,7 @@
         </tbody>
     </table>
 </div>
+{% endif %}
 
 <script>
 new Chart(document.getElementById('loansChart'), {

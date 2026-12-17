@@ -41,7 +41,11 @@
 <div class="row g-3 mt-1">
     <div class="col-md-6"><div class="card p-3"><div class="small text-secondary mb-1">Структура расходов, {{ data.year }}</div><canvas id="ovCostStructure" height="140"></canvas></div></div>
     <div class="col-md-6"><div class="card p-3"><div class="small text-secondary mb-1">ФОТ и численность, {{ data.year }}</div><canvas id="ovFot" height="140"></canvas></div></div>
-    <div class="col-md-6"><div class="card p-3"><div class="small text-secondary mb-1">Остаток долга (Займы), вся история</div><canvas id="ovLoans" height="140"></canvas></div></div>
+    <div class="col-md-6"><div class="card p-3">
+        <div class="small text-secondary mb-1">Остаток долга по займам за всю историю, руб.</div>
+        <canvas id="ovLoans" height="140"></canvas>
+        {% if loans_series.note %}<p class="small text-secondary mb-0 mt-2">{{ loans_series.note }}</p>{% endif %}
+    </div></div>
     <div class="col-md-6"><div class="card p-3"><div class="small text-secondary mb-1">Топ-5 портфелей по выручке, {{ data.year }}</div><canvas id="ovTopProjects" height="140"></canvas></div></div>
 </div>
 

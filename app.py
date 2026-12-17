@@ -20,6 +20,7 @@ from reporting_refresh import refresh_all
 import pl_report as pr
 import fot_report as fr
 import loans_report as lr
+from loan_import import loan_import
 import investment_report as ir
 import cbr_report as cr
 import wallet_report as wr
@@ -673,6 +674,9 @@ def fot3():
         'fot3.html', data=data, years=years, year=year, pf=pf,
         employee=employee, employees=fr.get_employees(),
     )
+
+
+app.add_url_rule('/loans/import', 'loan_import', admin_required(loan_import), methods=['GET', 'POST'])
 
 
 @app.route('/loans')

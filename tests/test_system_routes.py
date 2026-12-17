@@ -32,6 +32,14 @@ def web(monkeypatch, tmp_path):
     return module, client, user
 
 
+def test_checkpoint_import_admin_only(web):
+    _, client, user = web
+    assert client.get('/loans/import').status_code == 200
+    user['role'] = 'shareholder'
+    assert client.post('/loans/import').status_code == 302
+    assert client.get('/loans/import').status_code == 302
+
+
 @pytest.mark.parametrize('path', [
     '/dashboard1?month=13', '/dashboard2?month=-1', '/fot2?month=0',
     '/loans?month=no', '/export/dashboard2?month=13',
