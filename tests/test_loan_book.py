@@ -112,3 +112,30 @@ def test_exact_repayment_without_contract_or_loan_date_is_not_guessed():
     assert loan_book.checkpoint(MONTH, data)['own']['total'] == 0
     data[1][0]['memo'] = 'Возврат по договору от 13.01.2020'
     assert loan_book.checkpoint(MONTH, data)['pending']
+
+
+def test_persistent_store_reopens_safely_without_postgres_writes(monkeypatch, tmp_path):
+    monkeypatch.setattr(loan_book, 'STORE', tmp_path / 'private' / 'register.sqlite3')
+    def actuals(sql, params):
+        assert sql.strip().startswith('SELECT') and params == (MONTH,)
+        return [draw(lender='КПК')]
+    monkeypatch.setattr(loan_book.db, 'query', actuals)
+    assert loan_book.book() == ({}, [])
+    loan_book.save_checkpoint(DAY, 'Другие', source()[0][DAY], 'test', notes='Сверка')
+    with pytest.raises(ValueError):
+        loan_book.save_checkpoint(DAY, 'Другие', source()[0][DAY], 'test')
+    cp = loan_book.checkpoint(MONTH, loan_book.book())
+    assert cp['notes'] == 'Сверка' and cp['combined'] == D('15.60')
+    assert cp['own']['rows'][0]['draw_date'] == DAY
+    event_id = cp['pending'][0]['event_id']
+    loan_book.save_decision(MONTH, event_id, 'new:2', 'Договор', 'test')
+    with pytest.raises(ValueError):
+        loan_book.save_decision(MONTH, event_id, 'new:1', 'Другой', 'test')
+    cp = loan_book.checkpoint(MONTH, loan_book.book())
+    assert cp['own']['total'] == D('12.15') and cp['extra']['total'] == D('103.46')
+
+
+def test_refuse_temporary_storage_without_mount(monkeypatch, tmp_path):
+    monkeypatch.setattr(loan_book, 'STORE', tmp_path / 'missing' / 'private' / 'register.sqlite3')
+    with pytest.raises(ValueError, match='хранилище'):
+        loan_book.save_checkpoint(DAY, 'Другие', source()[0][DAY], 'test')

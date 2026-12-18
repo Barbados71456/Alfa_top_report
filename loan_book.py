@@ -7,67 +7,100 @@ import calendar
 import hashlib
 import json
 from collections import Counter
-from datetime import datetime
+from contextlib import closing, contextmanager
+from datetime import date, datetime
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
 
 from flask import g, has_request_context
-from psycopg2.extras import execute_values
-
 import db
 
 
 ZERO = Decimal('0.00')
-SCHEMA = Path(__file__).with_name('migrations') / 'loan_checkpoints.sql'
+STORE = Path('/data/loan-register/checkpoints.sqlite3')
+SQL = Path(__file__).with_name('migrations') / 'loan_checkpoints.sql'
+MOVEMENTS = '''
+    SELECT "Период" AS period, "Дата" AS date, trim("Контрагент") AS lender,
+           "Строка отчета" AS report_line, round("Сумма"::numeric, 2) AS amount,
+           "Комментарии" AS memo,
+           CASE WHEN "СтатьяУровень3" IN ('Возврат займов','Возврат Займов','Возврат Займа','Погашение Займа')
+                     THEN 'Возврат Займов'
+                WHEN "СтатьяУровень3" IN ('Привлечение Займов','Привлечение займов','Кредит')
+                     THEN 'Привлечение Займов' END AS line
+    FROM public."FinancialData"
+    WHERE "п_ф"='факт' AND "Распределение"='до распределения'
+      AND "Период" BETWEEN %s AND (now() AT TIME ZONE 'Europe/Moscow')::date
+      AND ("СтатьяУровень3" IN ('Возврат займов','Возврат Займов','Возврат Займа',
+                              'Привлечение Займов','Привлечение займов','Кредит','Погашение Займа')
+           OR "Строка отчета" IN ('Займ приход','Возврат тела займа'))
+    ORDER BY date, amount DESC, lender, memo
+'''
+
+
+@contextmanager
+def _store(write=False):
+    """Use only the persistent volume. Never fall back to a temporary directory."""
+    if write:
+        if not STORE.parent.parent.is_dir():
+            raise ValueError('Постоянное хранилище недоступно. Сверка не сохранена.')
+        STORE.parent.mkdir(mode=0o700, exist_ok=True)
+    mode = 'rwc' if write else 'ro'
+    with closing(sqlite3.connect(STORE.as_uri() + '?mode=' + mode, uri=True, timeout=8)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA foreign_keys=ON')
+        with conn:
+            if write:
+                conn.executescript(SQL.read_text(encoding='utf-8'))
+                conn.execute('BEGIN IMMEDIATE')
+            else:
+                conn.execute('BEGIN')
+            yield conn
 
 
 def save_checkpoint(as_of, extra_label, rows, username, notes=''):
-    with db.transaction() as conn, conn.cursor() as cur:
-        cur.execute("SET LOCAL lock_timeout = '4s'")
-        cur.execute("SET LOCAL statement_timeout = '20s'")
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext('reporting.loan_checkpoints'))")
-        cur.execute("SELECT to_regclass('reporting.loan_checkpoints') IS NULL")
-        if cur.fetchone()[0]:
-            cur.execute(SCHEMA.read_text(encoding='utf-8'))
-        cur.execute('SELECT max(as_of) FROM reporting.loan_checkpoints')
-        previous = cur.fetchone()[0]
-        if previous and as_of <= previous:
-            raise ValueError(f'На {previous:%d.%m.%Y} уже есть сверка. Нужна более поздняя дата.')
-        cur.execute('''INSERT INTO reporting.loan_checkpoints (as_of, extra_label, created_by, notes)
-                       VALUES (%s, %s, %s, %s)''', (as_of, extra_label, username, notes))
-        execute_values(cur, '''INSERT INTO reporting.loan_contract_balances
-            (as_of, scope, lender, contract, balance, ref, draw_date, confirmed_draw) VALUES %s''',
-            [(as_of, r['scope'], r['lender'], r['contract'], r['balance'], r['ref'],
-              r['draw_date'], r['confirmed_draw']) for r in rows])
-        cur.execute('''INSERT INTO reporting.audit_log (username, action, details)
-                       VALUES (%s, 'loan_checkpoint', %s)''',
-                    (username, f'{as_of:%d.%m.%Y}, договоров {len(rows)}'))
+    with _store(write=True) as conn:
+        previous = conn.execute('SELECT max(as_of) FROM loan_checkpoints').fetchone()[0]
+        if previous and as_of <= date.fromisoformat(previous):
+            raise ValueError(f'На {date.fromisoformat(previous):%d.%m.%Y} уже есть сверка. Нужна более поздняя дата.')
+        conn.execute('''INSERT INTO loan_checkpoints (as_of, extra_label, created_by, notes)
+                        VALUES (?, ?, ?, ?)''', (as_of.isoformat(), extra_label, username, notes))
+        conn.executemany('''INSERT INTO loan_contract_balances
+            (as_of, scope, lender, contract, balance, ref, draw_date, confirmed_draw)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)''',
+            [(as_of.isoformat(), r['scope'], r['lender'], r['contract'], int(r['balance'] * 100), r['ref'],
+              r['draw_date'].isoformat() if r['draw_date'] else None,
+              int(r['confirmed_draw'] * 100) if r['confirmed_draw'] else None) for r in rows])
 
 
-def _read_book():
-    if not db.query_one("SELECT to_regclass('reporting.loan_checkpoints') AS name")['name']:
-        return {}, []
-    contracts = db.query('''SELECT c.as_of, c.extra_label, c.notes, b.scope, b.lender, b.contract,
-                                   b.balance, b.ref, b.draw_date, b.confirmed_draw
-                            FROM reporting.loan_checkpoints c
-                            JOIN reporting.loan_contract_balances b USING (as_of)
-                            ORDER BY c.as_of, b.scope, b.balance DESC, b.lender, b.contract''')
+def _load(conn):
     by_day = {}
-    for row in contracts:
+    for record in conn.execute('''SELECT c.as_of, c.extra_label, c.notes, b.scope, b.lender, b.contract,
+                                        b.balance, b.ref, b.draw_date, b.confirmed_draw
+                                 FROM loan_checkpoints c JOIN loan_contract_balances b USING (as_of)
+                                 ORDER BY c.as_of, b.scope, b.balance DESC, b.lender, b.contract'''):
+        row = dict(record)
+        row['as_of'] = date.fromisoformat(row['as_of'])
+        row['balance'] = Decimal(row['balance']).scaleb(-2)
+        if row['draw_date']:
+            row['draw_date'] = date.fromisoformat(row['draw_date'])
+            row['confirmed_draw'] = Decimal(row['confirmed_draw']).scaleb(-2)
         by_day.setdefault(row['as_of'], []).append(row)
     if not by_day:
         return {}, []
-    decisions = db.query('SELECT as_of, event_id, target, contract FROM reporting.loan_event_decisions')
-    for decision in decisions:
-        if decision['as_of'] in by_day:
-            by_day[decision['as_of']][0].setdefault('decisions', {})[decision['event_id']] = decision
-    events = db.query('''SELECT period, date, lender, line, report_line, amount, memo
-                         FROM reporting.loan_principal_candidates
-                         WHERE period >= %s AND period <= (now() AT TIME ZONE 'Europe/Moscow')::date
-                         ORDER BY date, amount DESC, lender, memo''', (min(by_day).replace(day=1),))
-    return by_day, events
+    for decision in conn.execute('SELECT as_of, event_id, target, contract FROM loan_event_decisions'):
+        day = date.fromisoformat(decision['as_of'])
+        by_day[day][0].setdefault('decisions', {})[decision['event_id']] = dict(decision)
+    return by_day, db.query(MOVEMENTS, (min(by_day).replace(day=1),))
+
+
+def _read_book():
+    if not STORE.exists():
+        return {}, []
+    with _store() as conn:
+        return _load(conn)
 
 
 def book():
@@ -218,11 +251,8 @@ def checkpoint(period, source):
 
 def save_decision(period, event_id, target, contract, username):
     """Revalidate against live movements and serialize with concurrent imports."""
-    with db.transaction() as conn, conn.cursor() as cur:
-        cur.execute("SET LOCAL lock_timeout = '4s'")
-        cur.execute("SET LOCAL statement_timeout = '20s'")
-        cur.execute("SELECT pg_advisory_xact_lock(hashtext('reporting.loan_checkpoints'))")
-        source = _read_book()
+    with _store(write=True) as conn:
+        source = _load(conn)
         cp = checkpoint(period, source)
         if not cp or not any(e['event_id'] == event_id for e in cp['pending']):
             raise ValueError('Операция изменилась или уже обработана. Обновите отчёт.')
@@ -234,11 +264,8 @@ def save_decision(period, event_id, target, contract, username):
             raise ValueError('Нельзя применить операцию. Проверьте сумму, дату и договор.')
         if any(e['conflict'] for e in check['pending']):
             raise ValueError('Решение конфликтует с другой операцией.')
-        cur.execute('''INSERT INTO reporting.loan_event_decisions
-                       (as_of, event_id, target, contract, created_by)
-                       VALUES (%s, %s, %s, %s, %s)''', (cutoff, event_id, target, contract, username))
-        cur.execute('''INSERT INTO reporting.audit_log (username, action, details)
-                       VALUES (%s, 'loan_decision', %s)''', (username, f'{event_id} {target}'))
+        conn.execute('''INSERT INTO loan_event_decisions (as_of, event_id, target, contract, created_by)
+                        VALUES (?, ?, ?, ?, ?)''', (cutoff.isoformat(), event_id, target, contract, username))
 
 
 def effective_periods(source):
