@@ -64,3 +64,51 @@ def test_duplicate_candidates_and_next_checkpoint():
     data[0][later] = [dict(data[0][DAY][0], as_of=later, balance=D('7.77'))]
     cp = loan_book.checkpoint(later.replace(day=1), data)
     assert cp['combined'] == D('7.77') and cp['pending'] == []
+
+
+def draw(**kw):
+    return event(**dict(dict(lender='Новый банк', memo='Кредит по договору №77/42',
+                             line='Привлечение Займов', report_line='Займ приход', amount=D('100.01')), **kw))
+
+
+def test_new_borrowing_partial_payment_and_closure_in_new_year():
+    next_month = date(2025, 1, 1)
+    partial = event(lender='Новый банк', memo='Погашение №77/42', amount=D('-10.00'), date=DAY.replace(day=17))
+    closing = dict(partial, amount=D('-90.01'), date=next_month, period=next_month)
+    data = source(draw(), partial, closing)
+    assert loan_book.checkpoint(MONTH, data)['own']['total'] == D('102.16')
+    cp = loan_book.checkpoint(next_month, data)
+    assert cp['own']['total'] == D('12.15') and cp['extra']['total'] == D('3.45')
+    assert len(cp['applied']) == 3 and not cp['pending']
+    assert cp['own']['rows'][-1]['closing'] == 0
+    assert cp == loan_book.checkpoint(next_month, data)
+
+
+def test_numberless_loan_can_close_without_double_counting():
+    data = source(draw(memo='Поступление займа'),
+                  event(lender='Новый банк', memo='Возврат займа', amount=D('-100.01'), date=DAY.replace(day=12)))
+    assert len(loan_book.checkpoint(MONTH, data)['applied']) == 2
+    assert loan_book.checkpoint(MONTH, data)['own']['total'] == D('12.15')
+
+
+def test_manual_portfolio_keeps_unknown_and_issued_loans_out_of_own():
+    data = source(draw(lender='КПК'), draw(memo='Возврат займа по договору №302/51'),
+                  event(memo='Закрытие займа'))
+    cp = loan_book.checkpoint(MONTH, data)
+    assert len(cp['pending']) == 3 and not cp['applied']
+    data[0][DAY][0]['decisions'] = {
+        cp['pending'][0]['event_id']: dict(target='new:2', contract='Новый'),
+        cp['pending'][1]['event_id']: dict(target='exclude', contract=''),
+        cp['pending'][2]['event_id']: dict(target='contract:' + cp['own']['rows'][0]['key'], contract='')}
+    cp = loan_book.checkpoint(MONTH, data)
+    assert not cp['pending'] and len(cp['applied']) == 2
+    assert cp['own']['total'] == D('10.04') and cp['extra']['total'] == D('103.46')
+
+
+def test_exact_repayment_without_contract_or_loan_date_is_not_guessed():
+    data = source(event(memo='Погашение займа', amount=D('-12.15')))
+    assert loan_book.checkpoint(MONTH, data)['pending']
+    data[0][DAY] = [dict(data[0][DAY][0], ref=None)]
+    assert loan_book.checkpoint(MONTH, data)['own']['total'] == 0
+    data[1][0]['memo'] = 'Возврат по договору от 13.01.2020'
+    assert loan_book.checkpoint(MONTH, data)['pending']

@@ -5,15 +5,15 @@ import re
 import secrets
 import time
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from flask import abort, flash, redirect, render_template, request, session, url_for
 
 import loan_book
 
 
-FIELDS = ('as_of', 'extra_label', 'own_total', 'extra_total', 'rows')
+FIELDS = ('as_of', 'extra_label', 'own_total', 'extra_total', 'rows', 'notes')
 
 
 def _money(value):
@@ -43,6 +43,9 @@ def _parse(form):
     as_of = _day(form['as_of'])
     if as_of > datetime.now(ZoneInfo('Europe/Moscow')).date():
         raise ValueError('Дата сверки не может быть в будущем.')
+    notes = form.get('notes', '')
+    if len(notes) > 6000 or '\x00' in notes:
+        raise ValueError('Проверьте текст согласованных решений. Допустимо до 6000 символов.')
     label = _label(form['extra_label'], 100)
     controls = [_money(form['own_total']), _money(form['extra_total'])]
     rows, contracts, refs = [], set(), set()
@@ -89,6 +92,45 @@ def _digest(form, token):
     return hashlib.sha256(data.encode()).hexdigest()
 
 
+def _check_token(key):
+    token = session.get(key)
+    if not token or not secrets.compare_digest(token.encode(), request.form.get('csrf_token', '').encode()):
+        abort(400, description='Форма устарела. Откройте её заново.')
+    return session.pop(key)
+
+
+def loan_decision():
+    """Решение по одной операции. Доступ и метод POST ограничены в app.py."""
+    if not session.get('username'):
+        abort(403)
+    _check_token('loan_token')
+    raw = request.form.get('period', '')
+    try:
+        period = _day(raw + '-01')
+    except ValueError:
+        abort(400, description='Укажите месяц в формате ГГГГ-ММ.')
+    if period > datetime.now(ZoneInfo('Europe/Moscow')).date():
+        abort(400, description='Нельзя согласовать операцию будущего месяца.')
+    event_id = request.form.get('event_id', '')
+    target = request.form.get('target', '')
+    if not re.fullmatch(r'[0-9a-f]{64}', event_id):
+        abort(400, description='Некорректный идентификатор операции.')
+    if not re.fullmatch(r'contract:[0-9a-f]{64}|new:[12]|exclude', target):
+        abort(400, description='Выберите договор или исключите операцию.')
+    contract = request.form.get('contract', '').strip()
+    try:
+        if contract:
+            if not target.startswith('new:'):
+                raise ValueError('Название можно указать только для нового договора.')
+            _label(contract, 300)
+        loan_book.save_decision(period, event_id, target, contract, session['username'])
+    except ValueError as exc:
+        flash(str(exc), 'danger')
+    else:
+        flash('Решение по операции сохранено.', 'success')
+    return redirect(url_for('loans', year=period.year, month=period.month, pf='факт'))
+
+
 def loan_import():
     """Регистрируется в app.py под admin_required. Повторную запись даты также блокирует БД."""
     form, preview, error = {}, None, None
@@ -96,13 +138,12 @@ def loan_import():
     if request.method == 'POST':
         if request.content_length is None or request.content_length > 512 * 1024:
             abort(413)
-        previous = session.get('loan_csrf')
-        if not previous or not secrets.compare_digest(previous.encode(), request.form.get('csrf_token', '').encode()):
-            abort(400, description='Форма устарела. Откройте её заново.')
+        previous = _check_token('loan_csrf')
         action = request.form.get('action')
-        form = {k: request.form.get(k, '').replace('\r\n', '\n').strip(' \r\n') for k in FIELDS}
+        for key in FIELDS:
+            value = request.form.get(key, '').replace('\r\n', '\n').replace('\r', '\n')
+            form[key] = value if key == 'notes' else value.strip(' \n')
         pending = session.pop('loan_preview', {})
-        session.pop('loan_csrf')
         if action not in ('edit', 'preview', 'confirm'):
             abort(400)
         if action == 'confirm' and (pending.get('until', 0) < time.time() or
@@ -112,7 +153,8 @@ def loan_import():
             try:
                 as_of, label, rows = _parse(form)
                 if action == 'confirm':
-                    loan_book.save_checkpoint(as_of, label, rows, session['username'])
+                    options = {'notes': form['notes']} if form['notes'].strip() else {}
+                    loan_book.save_checkpoint(as_of, label, rows, session['username'], **options)
                     flash('Остатки по договорам сохранены.', 'success')
                     return redirect(url_for('loans', year=as_of.year, month=as_of.month, pf='факт'))
                 preview = rows

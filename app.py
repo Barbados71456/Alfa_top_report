@@ -20,7 +20,7 @@ from reporting_refresh import refresh_all
 import pl_report as pr
 import fot_report as fr
 import loans_report as lr
-from loan_import import loan_import
+from loan_import import loan_import, loan_decision
 import investment_report as ir
 import cbr_report as cr
 import wallet_report as wr
@@ -677,6 +677,7 @@ def fot3():
 
 
 app.add_url_rule('/loans/import', 'loan_import', admin_required(loan_import), methods=['GET', 'POST'])
+app.add_url_rule('/loans/decision', 'loan_decision', admin_required(loan_decision), methods=['POST'])
 
 
 @app.route('/loans')
@@ -689,7 +690,11 @@ def loans():
     pf = request.args.get('pf', 'факт')
     data = lr.loans(year, month, pf)
     series = lr.loans_balance_series(pf)
-    return render_template('loans.html', data=data, series=series, years=years, year=year, month=month, pf=pf)
+    token = None
+    if session.get('role') == 'admin' and data.get('checkpoint', {}).get('pending'):
+        token = session.setdefault('loan_token', secrets.token_urlsafe(32))
+    return render_template('loans.html', data=data, series=series, years=years, year=year, month=month,
+                           pf=pf, loan_token=token)
 
 
 @app.route('/counterparty')

@@ -3,6 +3,7 @@
 CREATE TABLE IF NOT EXISTS reporting.loan_checkpoints (
     as_of date PRIMARY KEY,
     extra_label text NOT NULL,
+    notes text NOT NULL DEFAULT '',
     created_by text NOT NULL,
     created_at timestamptz NOT NULL DEFAULT now()
 );
@@ -22,6 +23,17 @@ CREATE TABLE IF NOT EXISTS reporting.loan_contract_balances (
     CHECK (draw_date <= as_of AND confirmed_draw > 0)
 );
 
+-- Overrides affect one source event within one snapshot only. No posted amounts here.
+CREATE TABLE IF NOT EXISTS reporting.loan_event_decisions (
+    as_of date NOT NULL REFERENCES reporting.loan_checkpoints,
+    event_id text NOT NULL,
+    target text NOT NULL,
+    contract text NOT NULL,
+    created_by text NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (as_of, event_id)
+);
+
 CREATE VIEW reporting.loan_checkpoint_totals AS
 SELECT b.as_of, b.scope, CASE WHEN b.scope=1 THEN 'Наши кредиты' ELSE c.extra_label END AS portfolio,
        count(*) AS contracts, sum(b.balance) AS principal
@@ -33,13 +45,13 @@ GROUP BY b.as_of, b.scope, c.extra_label;
 CREATE VIEW reporting.loan_principal_candidates AS
 SELECT "Период"::date AS period, "Дата"::date AS date, trim("Контрагент") AS lender,
        "СтатьяУровень3" AS source_line, "Строка отчета" AS report_line,
-       CASE WHEN "СтатьяУровень3" IN ('Возврат займов','Возврат Займов','Возврат Займа')
+       CASE WHEN "СтатьяУровень3" IN ('Возврат займов','Возврат Займов','Возврат Займа','Погашение Займа')
                  THEN 'Возврат Займов'
-            WHEN "СтатьяУровень3" IN ('Привлечение Займов','Привлечение займов')
+            WHEN "СтатьяУровень3" IN ('Привлечение Займов','Привлечение займов','Кредит')
                  THEN 'Привлечение Займов' END AS line,
        round("Сумма"::numeric, 2) AS amount, "Комментарии" AS memo
 FROM public."FinancialData"
 WHERE "п_ф"='факт' AND "Распределение"='до распределения'
   AND ("СтатьяУровень3" IN ('Возврат займов','Возврат Займов','Возврат Займа',
-                             'Привлечение Займов','Привлечение займов')
+                             'Привлечение Займов','Привлечение займов','Кредит','Погашение Займа')
        OR "Строка отчета" IN ('Займ приход','Возврат тела займа'));

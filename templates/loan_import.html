@@ -34,6 +34,12 @@
             </tbody>
         </table>
     </div>
+    {% if form.notes %}
+    <h2 class="h6">Согласованные решения по операциям до сверки</h2>
+    <p class="text-break" style="white-space: pre-wrap">{{ form.notes }}</p>
+    <textarea name="notes" hidden readonly>
+{{ form.notes }}</textarea>
+    {% endif %}
     <p>Оба итога совпали. Сохранение установит контрольные остатки по договорам. Исходные проводки останутся без изменений.</p>
     <div class="d-flex gap-2">
         <button class="btn btn-outline-secondary" name="action" value="edit">Исправить</button>
@@ -46,6 +52,9 @@
     <p class="small">Последние три поля можно пропустить. Если номер неизвестен, оставьте поле пустым.
         Дату в формате ГГГГ-ММ-ДД и сумму указывайте только для подтверждённого привлечения, уже учтённого в остатке.</p>
     <textarea id="loan-rows" name="rows" class="form-control font-monospace mb-3" rows="12" required>{{ form.get('rows', '') }}</textarea>
+    <label class="form-label" for="loan-notes">Согласованные решения по операциям до сверки (необязательно)</label>
+    <textarea id="loan-notes" name="notes" class="form-control mb-3" rows="4" maxlength="6000">
+{{ form.get('notes', '') }}</textarea>
     <div><button class="btn btn-primary" name="action" value="preview">Проверить остатки</button></div>
     {% endif %}
 </form>

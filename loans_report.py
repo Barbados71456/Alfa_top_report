@@ -161,6 +161,10 @@ def export_loans(data):
                          *[float(sum(r[k] for r in portfolio['rows'])) for k in ('balance','draw','repay')],
                          cp['through'], float(portfolio['total'])])
             sheets.append((portfolio['label'], headers, rows))
+        if cp['applied']:
+            sheets.append(('Учтённые операции', ['Дата', 'Портфель', 'Кредитор', 'Договор', 'Сумма, ₽', 'Основание'],
+                           [[e['date'], e['portfolio'], e['lender'], e['contract'], float(e['amount']), e['reason']]
+                            for e in cp['applied']]))
         if cp['pending']:
             sheets.append(('Не включено в остатки', ['Дата', 'Контрагент', 'Сумма, ₽', 'Причина'],
                            [[e['date'], e['lender'], float(e['amount']) if e['amount'] is not None else None,

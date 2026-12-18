@@ -5,6 +5,7 @@
 {%- endmacro %}
 {% block content %}
 {% set cp = data.checkpoint %}
+{% set admin = session.get('role') == 'admin' %}
 <div class="d-flex justify-content-between align-items-end mb-3 flex-wrap gap-2">
     <div class="page-header">
         <div class="page-eyebrow">ФОТ и займы</div>
@@ -12,10 +13,11 @@
         {% if cp %}
         <p class="page-subtitle">Сверка с бухгалтерией на {{ cp.as_of.strftime('%d.%m.%Y') }}.
             {% if cp.through and cp.through > cp.as_of %}
-            Учтены подтверждённые операции после сверки по {{ cp.through.strftime('%d.%m.%Y') }} включительно.
+            Последняя учтённая операция от {{ cp.through.strftime('%d.%m.%Y') }}.
             {% else %}
-            После сверки в расчёт пока не вошли новые операции.
+            После сверки пока нет подтверждённых операций.
             {% endif %}
+            При загрузке факта новые займы увеличивают долг, погашения уменьшают его. Спорные операции ждут согласования.
         </p>
         {% elif pf == 'факт' and series.note %}
         <p class="page-subtitle">За этот период показан прежний расчёт по операциям до сверки.</p>
@@ -32,7 +34,7 @@
             <option value="факт" {% if pf=='факт' %}selected{% endif %}>Факт</option>
             <option value="план" {% if pf=='план' %}selected{% endif %}>План</option>
         </select>
-        {% if session.get('role') == 'admin' %}
+        {% if admin %}
         <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('loan_import') }}">Сверка остатков</a>
         {% endif %}
         <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('export_report', kind='loans') }}?{{ request.query_string.decode() }}"><i class="bi bi-download"></i> Скачать Excel</a>
@@ -67,17 +69,75 @@
             <thead><tr><th>Дата</th><th class="label-col">Контрагент</th><th class="text-end">Сумма</th><th class="label-col">Причина</th></tr></thead>
             <tbody>
             {% for item in cp.pending %}
+                {% set can_decide = admin and loan_token and item.event_id %}
+                {% set day = item.date.strftime('%d.%m.%Y') if item.date else '—' %}
                 <tr>
-                    <td class="text-start">{{ item.date.strftime('%d.%m.%Y') if item.date else '—' }}</td>
+                    <td class="text-start">{{ day }}</td>
                     <td class="label-col">{{ item.lender or '—' }}</td>
                     <td>{{ money(item.amount) }}</td>
                     <td class="label-col">{{ item.reason }}</td>
                 </tr>
+                {% if admin and (item.memo or can_decide) %}
+                <tr>
+                    <td colspan="4" class="text-start text-wrap pb-3">
+                        {% if item.memo %}<div class="small text-break mb-1">{{ item.memo|e }}</div>{% endif %}
+                        {% if can_decide %}
+                        <form method="post" action="{{ url_for('loan_decision') }}" class="loan-decision row g-2 align-items-center"
+                              data-event="{{ day }} · {{ item.lender or '—' }} · {{ money(item.amount) }} ₽">
+                            <input type="hidden" name="csrf_token" value="{{ loan_token }}">
+                            <input type="hidden" name="period" value="{{ '%04d-%02d'|format(data.year, data.month) }}">
+                            <input type="hidden" name="event_id" value="{{ item.event_id }}">
+                            <div class="col-md">
+                                <select class="form-control-sm w-100 bg-body border rounded" name="target" aria-label="Решение по операции" required>
+                                    <option value="" selected disabled>Выберите договор или действие</option>
+                                    {% for group in (cp.own, cp.extra) %}
+                                    <optgroup label="{{ group.label }}">
+                                        {% for r in group.rows %}
+                                        <option value="contract:{{ r.key }}">{{ r.lender }} · {{ r.contract }}</option>
+                                        {% endfor %}
+                                        <option value="new:{{ loop.index }}" {% if not item.amount or item.amount < 0 %}disabled{% endif %}>Новый заём · {{ group.label }}</option>
+                                    </optgroup>
+                                    {% endfor %}
+                                    <option value="exclude">Исключить из расчёта долга</option>
+                                </select>
+                            </div>
+                            <div class="col-md-4" hidden>
+                                <input class="form-control form-control-sm" name="contract" aria-label="Название нового договора"
+                                       placeholder="Название договора (необязательно)" disabled>
+                            </div>
+                            <div class="col-auto"><button type="submit" class="btn btn-sm btn-dark">Применить</button></div>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% endif %}
             {% endfor %}
             </tbody>
         </table>
     </div>
 </details>
+{% if admin and loan_token %}
+<script>
+document.querySelectorAll('form.loan-decision').forEach(form => {
+    const target = form.elements.namedItem('target');
+    const contract = form.elements.namedItem('contract');
+    function updateContract() {
+        contract.disabled = !target.value.startsWith('new:');
+        contract.parentElement.hidden = contract.disabled;
+    }
+    updateContract();
+    target.addEventListener('change', updateContract);
+    form.addEventListener('submit', event => {
+        const choice = target.selectedOptions[0];
+        const label = target.value.startsWith('contract:') ? choice.parentElement.label + ' · ' : '';
+        const name = contract.disabled ? '' : contract.value.trim();
+        const message = [form.dataset.event, label + choice.text, name,
+            'Применить решение к остатку долга? Исходная проводка сохранится без изменений.'];
+        if (!window.confirm(message.filter(Boolean).join('\n'))) event.preventDefault();
+    });
+});
+</script>
+{% endif %}
 {% endif %}
 {% endif %}
 
@@ -106,6 +166,11 @@
             <tr>
                 <td class="label-col">
                     {{ r.lender }}
+                    {% if r.closing == 0 %}
+                    <span class="badge text-bg-light">Закрыт</span>
+                    {% elif r.balance == 0 and r.draw %}
+                    <span class="badge text-bg-primary">Новый заём</span>
+                    {% endif %}
                     <div class="small text-secondary">{{ r.contract }}</div>
                     {% if r.confirmed_draw %}
                     <div class="small">В сверку включено {{ money(r.confirmed_draw) }} ₽{% if r.draw_date %} от {{ r.draw_date.strftime('%d.%m.%Y') }}{% endif %}</div>
@@ -129,6 +194,33 @@
     </div>
 </section>
 {% endfor %}
+{% if cp.applied %}
+<details class="card p-3 mb-3">
+    <summary>Учтённые операции после сверки ({{ cp.applied|length }})</summary>
+    <div class="table-responsive mt-2">
+        <table class="table table-sm report-table mb-0">
+            <thead><tr><th>Дата</th><th class="label-col">Кредитор и договор</th><th class="label-col">Портфель</th><th class="text-end">Изменение долга</th><th class="label-col">Основание</th></tr></thead>
+            <tbody>
+            {% for item in cp.applied %}
+                <tr>
+                    <td class="text-start">{{ item.date.strftime('%d.%m.%Y') }}</td>
+                    <td class="label-col">{{ item.lender }}<div class="small text-secondary">{{ item.contract }}</div></td>
+                    <td class="label-col">{{ item.portfolio }}</td>
+                    <td>{% if item.amount > 0 %}+{% endif %}{{ money(item.amount) }}</td>
+                    <td class="label-col">{{ item.reason }}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</details>
+{% endif %}
+{% if admin and cp.notes %}
+<details class="card p-3 mb-3">
+    <summary>Согласованные основания для остатков на {{ cp.as_of.strftime('%d.%m.%Y') }}</summary>
+    <div class="small mt-2" style="white-space: pre-wrap; overflow-wrap: anywhere">{{ cp.notes|e }}</div>
+</details>
+{% endif %}
 {% if data.raw %}
 <details class="card p-3">
     <summary>Исходные операции за {{ data.month_name }} {{ data.year }} · без сверки</summary>
